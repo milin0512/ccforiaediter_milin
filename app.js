@@ -115,6 +115,16 @@ function normalizeColor(value) {
   return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toLowerCase() : DEFAULT_COLOR;
 }
 
+// 外部から読み込んだ画像のdata URLは必ずここを通す。
+// 「data:image/〜」で始まり、引用符・括弧・バックスラッシュ・空白・<> を含まないものだけを通す。
+// これらの文字を許すと、style属性の url('...') を抜け出して外部URLの読み込みなど
+// 任意のCSSを差し込めてしまうため（細工した保存ファイル・自動保存データ対策）。
+const SAFE_IMAGE_DATA_URL_RE = /^data:image\/[a-z0-9.+-]+(;[a-z0-9=.+-]+)*,[^"'()\\\s<>]*$/i;
+
+function isSafeImageDataUrl(value) {
+  return typeof value === "string" && SAFE_IMAGE_DATA_URL_RE.test(value);
+}
+
 // 外部から読み込んだ値を必ず文字列にする。
 // 壊れたファイルで数値やオブジェクトが入っていても、後段が例外で止まらないようにする。
 function toText(value) {
@@ -187,7 +197,12 @@ function renameImage(imageId, name) {
 function readFileAsDataUrl(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
+    reader.onload = () => {
+      const result = String(reader.result);
+      // 画像以外のファイルが選ばれた場合などは、表示に使えないため読み込み失敗として扱う
+      if (isSafeImageDataUrl(result)) resolve(result);
+      else reject(new Error("画像ファイルではありません"));
+    };
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(file);
   });
@@ -270,7 +285,7 @@ function parseAvatarImageMap(doc) {
     const css = styleEl.textContent || "";
     let m;
     while ((m = re.exec(css))) {
-      map.set(m[1], m[3]);
+      if (isSafeImageDataUrl(m[3])) map.set(m[1], m[3]);
     }
   });
   return map;
@@ -450,7 +465,7 @@ function normalizeImages(list) {
   list.forEach((img) => {
     if (!img || typeof img !== "object") return;
     const dataUrl = typeof img.dataUrl === "string" ? img.dataUrl : "";
-    if (!dataUrl.startsWith("data:image/")) return;
+    if (!isSafeImageDataUrl(dataUrl)) return;
     let id = typeof img.id === "string" && img.id ? img.id : uid();
     if (seenIds.has(id)) id = uid();
     seenIds.add(id);
@@ -2418,6 +2433,7 @@ function buildHybridHtml() {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'" />
     <meta http-equiv="X-UA-Compatible" content="ie=edge" />
     <title>ccfolia - logs</title>
   </head>
@@ -2854,6 +2870,7 @@ function buildPreviewHtml() {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'" />
     <title>セッションログ</title>
     <style>${PREVIEW_HTML_STYLE}</style>
   </head>
