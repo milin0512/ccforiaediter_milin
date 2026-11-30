@@ -7,7 +7,7 @@
 <title>ココフォリアログ編集ツール</title>
 <link rel="icon" href="L.png" />
 <link rel="apple-touch-icon" href="L.png" />
-<link rel="stylesheet" href="style.css?v=10" />
+<link rel="stylesheet" href="style.css?v=11" />
 </head>
 <body>
 
@@ -98,6 +98,11 @@
       <div id="load-full">
         <h2 class="panel__title">ログを読み込む</h2>
         <p class="panel__desc">ココフォリアから書き出したHTML、または本ツールで一時保存したHTMLを選んでください。</p>
+
+        <div class="handoff-notice" id="handoff-notice" hidden>
+          <p class="handoff-notice__title">ログ検索インデックスから開きました</p>
+          <p class="handoff-notice__text" id="handoff-notice-text"></p>
+        </div>
 
         <div class="restore-notice" id="restore-notice" hidden>
           <p class="restore-notice__title">編集途中の内容が残っています（最新5件まで自動保存）</p>
@@ -243,6 +248,6 @@
   </div>
 </div>
 
-<script src="app.js?v=13"></script>
+<script src="app.js?v=14"></script>
 </body>
 </html>

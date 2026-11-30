@@ -854,6 +854,7 @@ function loadFromHtmlString(htmlString, fileName) {
   // 「別のファイルを読み込む」の読み込み画面から選んだ場合は、編集画面に戻す
   switchScreenOpen = false;
   renderAll();
+  applyHandoffAfterLoad();
 }
 
 /* ============================================================
@@ -1028,6 +1029,7 @@ function restoreFromAutoSave(id) {
 
   switchScreenOpen = false;
   renderAll();
+  applyHandoffAfterLoad();
 }
 
 /* ============================================================
@@ -2490,6 +2492,7 @@ async function saveTemp() {
       await writable.close();
       el.saveTempStatus.textContent = `${saveFileHandle.name} に保存しました。次からは同じファイルに上書きされます。`;
       renderAll();
+      notifyIndexOfSave();
       return;
     } catch (e) {
       // 保存ダイアログを閉じただけなら何もしない
@@ -2504,6 +2507,7 @@ async function saveTemp() {
   downloadTextFile(fileName, html, "text/html");
   el.saveTempStatus.textContent = `${fileName} を保存しました。`;
   renderAll();
+  notifyIndexOfSave();
 }
 
 el.btnSaveTemp.addEventListener("click", saveTemp);
@@ -2533,6 +2537,7 @@ async function shareTemp() {
   try {
     await navigator.share({ files: [file] });
     el.saveTempStatus.textContent = `${fileName} を共有しました。`;
+    notifyIndexOfSave();
   } catch (e) {
     if (e && e.name === "AbortError") return;
     el.saveTempStatus.textContent = "共有できませんでした。「一時保存（HTML）」をお試しください。";
@@ -3005,6 +3010,206 @@ el.fileInput.addEventListener("change", () => {
 
   el.fileInput.value = "";
 });
+
+/* ============================================================
+ * ログ検索インデックスとの連携（2026-12-01追加、Mikoto要望）
+ * 両ツールは同じサイト（milin0512.github.io）にあるため、ブラウザ内の保存領域を共有できる。
+ * ・インデックス → CClog: インデックスで「この発言をCClogで開く」を押すと、開きたい位置が
+ *   localStorage に置かれ、本ツールが ?from=index 付きで開く。ファイルを読み込んだら
+ *   （自動保存からの再開を含む）その発言を選択した状態でスクロールする。
+ * ・CClog → インデックス: 一時保存（上書き保存・ダウンロード・共有）した瞬間に、編集後の
+ *   発言データを共有のIndexedDB（trpg-tools-bridge）に置き、BroadcastChannelで知らせる。
+ *   インデックスは元のファイル名が同じセッションを自動で差し替える。
+ *   インデックスから開いたかどうかにかかわらず行う（2026-12-01、Mikoto確認）。
+ * ========================================================== */
+
+const HANDOFF_KEY = "trpg-tools:open-in-cclog";
+const HANDOFF_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const BRIDGE_DB_NAME = "trpg-tools-bridge";
+const BRIDGE_DB_VERSION = 1;
+const BRIDGE_STORE = "cclogSaves";
+const BRIDGE_CHANNEL = "trpg-tools-bridge";
+
+let pendingHandoff = null;
+
+el.handoffNotice = document.getElementById("handoff-notice");
+el.handoffNoticeText = document.getElementById("handoff-notice-text");
+
+function readHandoffFromUrl() {
+  let params;
+  try {
+    params = new URLSearchParams(location.search);
+  } catch (e) {
+    return;
+  }
+  if (params.get("from") !== "index") return;
+  // 再読み込みで同じ案内が出続けないよう、URLからは消しておく
+  try {
+    history.replaceState(null, "", location.pathname + location.hash);
+  } catch (e) {
+    // 消せなくても動作には影響しない
+  }
+  let data = null;
+  try {
+    data = JSON.parse(localStorage.getItem(HANDOFF_KEY) || "null");
+  } catch (e) {
+    data = null;
+  }
+  if (!data || typeof data !== "object") return;
+  const at = Date.parse(data.at);
+  if (!Number.isFinite(at) || Date.now() - at > HANDOFF_MAX_AGE_MS) return;
+  pendingHandoff = {
+    fileName: toText(data.fileName),
+    format: toText(data.format),
+    title: toText(data.title),
+    msgIndex: Number.isFinite(data.msgIndex) ? data.msgIndex : 0,
+    msgCount: Number.isFinite(data.msgCount) && data.msgCount > 0 ? data.msgCount : 1,
+    speaker: toText(data.speaker),
+    text: toText(data.text),
+  };
+
+  const name = pendingHandoff.title ? `「${pendingHandoff.title}」` : "このログ";
+  let text =
+    `${name}の元のファイル（${pendingHandoff.fileName}）、またはその一時保存ファイルを選んでください。` +
+    "読み込むと、インデックスで選んだ発言の位置へ移動します。";
+  if (pendingHandoff.format === "preview") {
+    text +=
+      "インデックスに入っているのはプレビュー用HTMLのため、本ツールでは読み込めません。同じセッションのココフォリアの生ログか一時保存ファイルを選んでください。";
+  }
+  el.handoffNoticeText.textContent = text;
+  el.handoffNotice.hidden = false;
+}
+
+function normalizeForHandoff(text) {
+  return toText(text).normalize("NFKC").replace(/\s+/g, "");
+}
+
+// インデックスで選んだ発言に当たるものを探す。インデックスとは発言の数え方が少し違う
+// （本文のないシステムメッセージを数えない等）ため、番号だけでなく発言者と本文で照合し、
+// 候補が複数あれば番号から見込んだ位置に最も近いものを選ぶ。
+function findHandoffTarget(h) {
+  const speakerKey = normalizeForHandoff(h.speaker);
+  const textKey = normalizeForHandoff(h.text);
+  const expected = (h.msgIndex / h.msgCount) * state.messages.length;
+  const pickNearest = (indices) => {
+    let best = -1;
+    let bestDist = Infinity;
+    indices.forEach((i) => {
+      const d = Math.abs(i - expected);
+      if (d < bestDist) {
+        best = i;
+        bestDist = d;
+      }
+    });
+    return best;
+  };
+
+  const both = [];
+  const textOnly = [];
+  state.messages.forEach((m, i) => {
+    const t = normalizeForHandoff(m.text);
+    if (!t.startsWith(textKey)) return;
+    if (normalizeForHandoff(m.isSystem ? "" : m.speaker) === speakerKey) both.push(i);
+    else if (textKey) textOnly.push(i);
+  });
+  if (both.length > 0) return pickNearest(both);
+  if (textOnly.length > 0) return pickNearest(textOnly);
+  return -1;
+}
+
+function applyHandoffAfterLoad() {
+  if (!pendingHandoff || state.messages.length === 0) return;
+  const h = pendingHandoff;
+  pendingHandoff = null;
+  el.handoffNotice.hidden = true;
+  try {
+    localStorage.removeItem(HANDOFF_KEY);
+  } catch (e) {
+    // 消せなくても、古くなれば使われない
+  }
+
+  const idx = findHandoffTarget(h);
+  if (idx < 0) {
+    window.alert(
+      "インデックスで選んだ発言が、このファイルの中に見つかりませんでした。別のファイルを選んだ可能性があります。"
+    );
+    return;
+  }
+  const msg = state.messages[idx];
+  // 絞り込みで隠れている場合は、絞り込みを解除してから表示する
+  if (!messagePassesFilter(msg)) {
+    currentFilter = "all";
+    currentSpeakerFilter = "all";
+    el.filterSelect.value = "all";
+    el.speakerFilterSelect.value = "all";
+    renderList();
+  }
+  if (selectedMessageId !== msg.id) toggleSelectMessage(msg.id);
+  requestAnimationFrame(() => {
+    const card = findCardEl(msg.id);
+    if (card) card.scrollIntoView({ block: "center" });
+  });
+}
+
+function bridgeFileKey(name) {
+  return toText(name).normalize("NFC");
+}
+
+function openBridgeDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(BRIDGE_DB_NAME, BRIDGE_DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(BRIDGE_STORE)) db.createObjectStore(BRIDGE_STORE, { keyPath: "key" });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+// 一時保存した内容を、ログ検索インデックスへ渡す。画像は渡さない（インデックスは本文検索用で、
+// 画像を持つと端末の保存領域を圧迫するため）。失敗しても保存自体には影響させない。
+async function notifyIndexOfSave() {
+  const sourceFileName = state.meta.sourceFileName || state.loadedFileName;
+  if (!sourceFileName || typeof indexedDB === "undefined") return;
+  const record = {
+    key: bridgeFileKey(sourceFileName),
+    sourceFileName,
+    savedAt: state.meta.savedAt || new Date().toISOString(),
+    messages: state.messages.map((m) => ({
+      tab: m.tab,
+      channel: m.channel,
+      isSystem: m.isSystem,
+      speaker: m.speaker,
+      color: m.color,
+      text: m.text,
+    })),
+  };
+  try {
+    const db = await openBridgeDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(BRIDGE_STORE, "readwrite");
+      tx.objectStore(BRIDGE_STORE).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch (e) {
+    console.warn("ログ検索インデックスへの受け渡しに失敗しました:", e);
+    return;
+  }
+  if (typeof BroadcastChannel === "function") {
+    try {
+      const ch = new BroadcastChannel(BRIDGE_CHANNEL);
+      ch.postMessage({ type: "cclog-saved", key: record.key });
+      ch.close();
+    } catch (e) {
+      // インデックス側はタブに戻ったときにも確認するので、届かなくてもよい
+    }
+  }
+}
+
+readHandoffFromUrl();
 
 // 起動時：前回までの編集内容が残っていれば復元を案内する
 renderRestoreList();
