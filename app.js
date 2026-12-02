@@ -3071,10 +3071,10 @@ function readHandoffFromUrl() {
   const name = pendingHandoff.title ? `「${pendingHandoff.title}」` : "このログ";
   let text =
     `${name}の元のファイル（${pendingHandoff.fileName}）、またはその一時保存ファイルを選んでください。` +
-    "読み込むと、インデックスで選んだ発言の位置へ移動します。";
+    "読み込むと、Indexで選んだ発言の位置へ移動します。";
   if (pendingHandoff.format === "preview") {
     text +=
-      "インデックスに入っているのはプレビュー用HTMLのため、本ツールでは読み込めません。同じセッションのココフォリアの生ログか一時保存ファイルを選んでください。";
+      "Indexに入っているのはプレビュー用HTMLのため、本ツールでは読み込めません。同じセッションのココフォリアの生ログか一時保存ファイルを選んでください。";
   }
   el.handoffNoticeText.textContent = text;
   el.handoffNotice.hidden = false;
@@ -3131,7 +3131,7 @@ function applyHandoffAfterLoad() {
   const idx = findHandoffTarget(h);
   if (idx < 0) {
     window.alert(
-      "インデックスで選んだ発言が、このファイルの中に見つかりませんでした。別のファイルを選んだ可能性があります。"
+      "Indexで選んだ発言が、このファイルの中に見つかりませんでした。別のファイルを選んだ可能性があります。"
     );
     return;
   }
@@ -3195,7 +3195,7 @@ async function notifyIndexOfSave() {
     });
     db.close();
   } catch (e) {
-    console.warn("ログ検索インデックスへの受け渡しに失敗しました:", e);
+    console.warn("Indexへの受け渡しに失敗しました:", e);
     return;
   }
   if (typeof BroadcastChannel === "function") {
