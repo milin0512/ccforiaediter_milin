@@ -1093,6 +1093,7 @@ const el = {
   btnSidebarOpen: document.getElementById("btn-sidebar-open"),
   btnSidebarClose: document.getElementById("btn-sidebar-close"),
   sidebarFilterDot: document.getElementById("sidebar-filter-dot"),
+  sidebarFilterChip: document.getElementById("sidebar-filter-chip"),
 
   btnManageSpeakerColors: document.getElementById("btn-manage-speaker-colors"),
   speakerColorOverlay: document.getElementById("speaker-color-overlay"),
@@ -1195,7 +1196,16 @@ el.speakerFilterSelect.addEventListener("change", () => {
  * PC・iPad横向き（900px以上）は常時表示、それ以外はスライドイン
  * ========================================================== */
 
+// 欄の開閉（2026-12-04、Mikoto要望。Texo.idxと同じ形式）。
+// メニューを開くたびに、すべての欄を閉じた状態から始める
+function collapseSidebarSections() {
+  el.sidebar.querySelectorAll("details.sidebar__section").forEach((d) => {
+    d.open = false;
+  });
+}
+
 function openSidebar() {
+  collapseSidebarSections();
   sidebarOpen = true;
   el.sidebar.classList.add("is-open");
   el.sidebarBackdrop.hidden = false;
@@ -1394,6 +1404,8 @@ function renderList() {
   el.filterSummary.textContent =
     activeFilterCount > 0 ? `絞り込み中：${activeFilterCount}件の条件` : "すべて表示中";
   el.sidebarFilterDot.hidden = activeFilterCount === 0;
+  // 「絞り込み」欄を閉じていても絞り込み中だと分かるよう、見出しにも印を出す
+  el.sidebarFilterChip.hidden = activeFilterCount === 0;
 
   el.messageList.innerHTML = "";
 
